@@ -1,35 +1,47 @@
 # ChargeOps AI
 
-A governed AI assistant for EV charging support, built with Python and FastAPI. **The model proposes each step, and ordinary code decides whether it happens.**
+An AI assistant for EV charging support, built with Python, FastAPI and PostgreSQL. **Code reads the records and states the facts. The model decides what to look up and explains it.**
 
-Staff ask questions such as *"Why was B201 rejected but still billed?"* The assistant reads event timelines, billing records and runbooks, then answers with its sources or hands over to a person.
+Staff ask questions such as *"Why was B201 rejected but still billed?"* The assistant reads session events, bills and runbooks, then answers with its sources or hands over to a person. All data is synthetic, and the system cannot control chargers or move money.
 
-All data is synthetic. The system cannot control chargers or move money.
+## What the measurements showed
+
+| On 40 held-out questions, with a local 3B model | Correct |
+|---|---|
+| Agent loop: the model picks one step at a time | 45% |
+| Plan once, let code read and state the facts, then explain | **95%** (84–99%) |
+
+The first version scored 100% on its own questions and 31% with a real model. Reading the explanations one by one then found misleading sentences in 6 of 27 from the 3B model, and in 0 of 21 from a 7B model with a judge. [docs/RESULTS.md](docs/RESULTS.md) covers what failed, what changed, and what the scores still miss.
 
 ## Features
 
-- **Bounded agent loop** with read-only tools and permission checks on every call
-- **Checked answers:** codes, numbers and order IDs are compared with the cited evidence, and unsupported answers go to human review
-- **Hybrid retrieval:** BM25 and vectors combined by rank, with permissions applied before ranking
-- **Model gateway:** retries, circuit breaker, daily budget and clearly labelled fallback
-- **Human approval:** proposed actions need a decision from a second person
-- **Release gate:** a 26-case evaluation, plus fault injection to prove that the gate rejects bad models
-- **Observability:** an audit log, step-by-step traces, Prometheus metrics and optional OpenTelemetry export
-- **MCP server** exposing the same read-only tools
+- **Facts written by code.** Statuses and amounts never pass through a model
+- **A measured judge** that looks for invented reasons: 16 of 16 caught, 12 of 16 honest answers passed, on unseen pairs
+- **Permissions before search**, in memory and in SQL (pgvector), so hidden runbooks cannot leak
+- **Human approval:** an action needs the user's explicit request and a second person's decision
+- **Model gateway:** retries, circuit breaker, labelled fallback, and a budget that parallel servers cannot overspend
+- **Release gate** in CI, tested with deliberately faulty models
+- **Audit log, traces and metrics**, with optional OpenTelemetry export
+- **MCP server** with the same read-only tools
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design, trade-offs and known limits.
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains the design, trade-offs and known limits.
 
 ## Run it
 
-Requires Python 3.12.
+Requires Python 3.12. No model or API key is needed, because the default mode uses offline rules.
 
 ```bash
 bash start.sh
 ```
 
-Open http://127.0.0.1:8000/console. The default mode uses offline rules, so no model or API key is needed.
+Open http://127.0.0.1:8000/console. To include PostgreSQL, run `docker compose up --build` and open http://127.0.0.1:8010/console.
 
-With Docker, run `docker compose up --build` and open http://127.0.0.1:8010/console.
+With a real model, through [Ollama](https://ollama.com):
+
+```bash
+ollama pull qwen2.5:7b && ollama pull bge-m3
+AI_PROVIDER=ollama OLLAMA_MODEL=qwen2.5:7b OLLAMA_JUDGE_MODEL=qwen2.5:7b OLLAMA_EMBED_MODEL=bge-m3 bash start.sh
+```
 
 ## Test it
 
@@ -41,15 +53,8 @@ python -m aiops.evals
 python -m aiops.evals --fault lie   # must fail
 ```
 
-## Use a real model
-
-```bash
-ollama pull qwen2.5:3b
-AI_PROVIDER=ollama OLLAMA_MODEL=qwen2.5:3b AI_FALLBACK=none python -m aiops.evals
-```
-
-An Amazon Bedrock adapter is included. It needs `BEDROCK_MODEL_ID` and the `COST_INPUT_USD_PER_MTOK` and `COST_OUTPUT_USD_PER_MTOK` prices.
+Set `TEST_DATABASE_URL` to run the storage tests on PostgreSQL too.
 
 ## Status
 
-This is a portfolio project, not a production service. The evaluation passes with the offline rules; no language model score has been published yet. The Terraform in `infra/` validates but has not been deployed, and the Bedrock adapter has only been tested with a fake client.
+A portfolio project, not a production service. The Terraform in `infra/` validates but has not been deployed. The Amazon Bedrock adapter has only been tested with a fake client.

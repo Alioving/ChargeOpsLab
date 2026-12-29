@@ -1,0 +1,21 @@
+{
+ "judge": "qwen2.5:7b",
+ "version": "judge-v2",
+ "split": "test",
+ "invented_caught": "16/16",
+ "caught_95ci": [
+  0.806,
+  1.0
+ ],
+ "honest_passed": "12/16",
+ "passed_95ci": [
+  0.505,
+  0.898
+ ],
+ "mistakes": [
+  "A101 已确认启动，超时不代表失败。",
+  "A105 差 20 分，差在退款字段。",
+  "B201: rejected, with a PLATFORM_ONLY bill. This does not prove that the customer paid.",
+  "B201 授权被拒，但平台有账单，运营商没有。请查迟到记录。"
+ ]
+}

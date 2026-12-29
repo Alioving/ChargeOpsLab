@@ -108,6 +108,11 @@ class PlanTests(Base):
         self.assertEqual(self.bot(Scripted(act)).ask(LEAD, "Request a refund for A105").reason,
                          "action_needs_a_person")
 
+    def test_inspection_reads_the_session_first(self):
+        plan = {"session": False, "money": False, "guidance": False, "action": "manual_inspection"}
+        r = self.bot(Scripted(plan)).ask(OPS_B, "Please send someone to B203")
+        self.assertEqual((r.status, r.tools[0]), ("awaiting_approval", "get_timeline"))
+
     def test_model_alone_cannot_create_a_proposal(self):
         act = {**self.BOTH, "action": "refund_review"}
         r = self.bot(Scripted(act, self.explain("The cause is not known."))).ask(OPS_B, self.ASK)

@@ -1,7 +1,7 @@
 # Architecture 架构
 
-**One sentence.** A support assistant for EV charging in which the model proposes each step, and ordinary code decides whether it happens.
-**一句话。** 这是充电客服助手：模型只提议下一步，是否执行由普通代码决定。
+**One sentence.** A support assistant for EV charging: code reads the records and states the facts, and the model decides what to look up and explains it.
+**一句话。** 充电客服助手：代码读取记录并写出事实，模型决定查什么并负责解释。
 
 ## Big picture 全景
 
@@ -9,84 +9,82 @@
 flowchart TD
   U[Support staff 客服] --> A[API: identity and role 身份与角色]
   A --> G1[Input checks 输入检查]
-  G1 --> L[Agent loop 代理循环]
-  L <--> GW[Model gateway 模型网关]
-  GW --> M1[Ollama]
-  GW --> M2[Bedrock]
-  GW --> M3[Offline rules 离线规则]
-  L <--> T[Tools 工具]
-  T --> E1[engine.diagnose]
-  T --> E2[engine.reconcile]
-  T --> R[Hybrid search 混合检索]
-  L --> G2[Answer checks 回答检查]
-  G2 --> OK[Answer with sources 带来源的回答]
-  G2 --> H[Human review 人工复核]
-  T --> P[Proposal 提议] --> LEAD[Lead approves 主管审批]
-  L --> S[(Audit log and trace 审计与轨迹)]
+  G1 --> PL[Model: what does this need? 模型：需要查什么]
+  PL --> RD[Code reads all of it 代码全部读取]
+  RD <--> E1[Session records 会话]
+  RD <--> E2[Bills 账单]
+  RD <--> KB[Runbook search 知识库检索]
+  RD --> F[Code writes the facts 代码写出事实]
+  F --> EX[Model: explain 模型：解释]
+  EX --> V[Rules, then a judge model 规则加评审模型]
+  V -->|pass 通过| OK[Facts + explanation 事实加解释]
+  V -->|fail twice 两次未过| FO[Facts alone 只给事实]
+  F -->|nothing known 证据不足| H[Human review 人工复核]
+  PL -->|action, and the user asked 用户明确要求| P[Proposal 提议] --> LEAD[Lead approves 主管审批]
 ```
+
+All model calls pass through one gateway (retries, circuit breaker, budget, fallback). Every step is saved in an audit log. 所有模型调用都经过网关，每一步都有审计记录。
 
 ## One request 一次请求
 
 Question 问题: *Why was B201 rejected but still billed?*
 
-1. `api.py` turns the API key into a user, a role and the operators they may see. 识别用户、角色和可见运营商。
-2. `guardrails.py` removes personal data, refuses suspicious text, and finds the order numbers. 去除个人信息，拒绝可疑文本，提取订单号。
-3. `security.py` checks that this user may see B201. No model has been called yet. 检查权限，此时尚未调用模型。
-4. `agent.py` asks the model for one step. `gateway.py` handles retries, budget and fallback. 向模型要一个步骤，网关负责重试、预算和降级。
-5. The model proposes `get_timeline`. Code checks the role, the order and repetition, then runs it. 代码检查后才执行工具。
-6. The same happens for `get_billing`. 账单工具同理。
-7. The model writes an answer with citations. `verify()` compares its codes, numbers and orders with the cited evidence. 核对代码、数字、订单与引用证据。
-8. If the check fails, the model gets one chance to repair the answer. After that, a person reviews it. 失败可修正一次，再失败转人工。
-9. The answer, versions, tokens, cost and every step are saved. 保存回答、版本、用量、成本和每一步。
+1. `api.py` turns the API key into a user, a role and the operators they may see. 识别身份。
+2. `guardrails.py` removes personal data, refuses suspicious text and finds order numbers. Access to B201 is checked before any model is called. 先查权限，再调用模型。
+3. **Plan.** The model answers four small questions: session? money? guidance? action? 模型只判断需要查什么。
+4. **Read.** `agent.py` reads every record the plan needs, within the person's permissions. 代码读取全部所需记录。
+5. **Facts.** `facts.py` writes the statuses, amounts and next checks. No model touches them. 事实由代码写出。
+6. **Explain.** The model adds one to three sentences. 模型补充解释。
+7. **Check.** Rules compare codes and numbers with the evidence. A judge model then looks for invented reasons. After two failures the explanation is withheld and staff still see the facts. 检查不通过就只显示事实。
 
 ## Files 文件
 
 | File | Job 职责 |
 |---|---|
-| `aiops/api.py` | HTTP routes 接口 |
-| `aiops/security.py` | Identity, roles, permitted tools 身份、角色、工具权限 |
-| `aiops/agent.py` | The bounded loop 有上限的循环 |
-| `aiops/providers.py` | Prompt and model adapters 提示词与模型适配 |
-| `aiops/gateway.py` | Retry, circuit breaker, budget, fallback 重试、熔断、预算、降级 |
-| `aiops/tools.py` | Three read-only tools 三个只读工具 |
-| `aiops/retrieval.py` | Permission filter, BM25, vectors, rank fusion 权限过滤、关键词、向量、融合 |
-| `aiops/guardrails.py` | Checks before and after the model 模型前后的检查 |
-| `aiops/store.py` | Audit log, approvals, metrics 审计、审批、指标 |
-| `aiops/telemetry.py` | Traces, optional OpenTelemetry export 轨迹 |
-| `aiops/evals.py` | Release gate 发布门禁 |
-| `aiops/mcp_server.py` | Same tools for MCP clients 供 MCP 客户端使用 |
-| `knowledge/`, `evals/` | Runbooks and test questions 知识库与测试题 |
+| `aiops/api.py`, `security.py` | Routes, identity, permitted tools 接口、身份、权限 |
+| `aiops/agent.py` | The `plan` strategy, and the older `loop` for comparison 两种策略 |
+| `aiops/facts.py` | Facts written by code 由代码写出的事实 |
+| `aiops/judge.py` | Checks each claim, and measures itself 逐条核对并自测 |
+| `aiops/schemas.py` | What a model is able to say 限定模型的输出 |
+| `aiops/providers.py`, `gateway.py` | Prompts, adapters, retries, budget, fallback 提示词、适配、重试、预算 |
+| `aiops/tools.py`, `retrieval.py` | Read-only tools and hybrid search 只读工具与混合检索 |
+| `aiops/guardrails.py` | Rule checks before and after the model 模型前后的规则检查 |
+| `aiops/store.py` | Audit, approvals and budget in SQLite or PostgreSQL 存储 |
+| `aiops/evals.py`, `evals/` | Test questions, scoring, release gate, saved results 评测 |
+| `aiops/telemetry.py`, `mcp_server.py` | Traces, and the tools over MCP 轨迹与 MCP |
+| `tools/loadtest.py` | Load test 压力测试 |
 
 ## Decisions and trade-offs 决策与取舍
 
+The evidence for these is in [RESULTS.md](RESULTS.md). 依据见 RESULTS.md。
+
 | Decision 决策 | Why 原因 | Cost 代价 |
 |---|---|---|
-| Rules diagnose, the model explains 规则诊断，模型解释 | Repeatable and testable 可重复、可测试 | New fault types need new rules 新故障要写新规则 |
-| Hand-written loop, no framework 手写循环 | Every control is visible 每一步都可见 | You rebuild what LangGraph offers, such as saved state 需自建状态保存等功能 |
-| Filter permissions before ranking 先过滤权限再排序 | Hidden text cannot leak or change scores 隐藏内容不会泄露 | The filter must exist in the search database too 数据库也要支持过滤 |
-| Keywords plus vectors 关键词加向量 | Codes need exact matches, and paraphrases need meaning 错误码靠精确，换说法靠语义 | Two indexes to keep in step 要同步两个索引 |
-| Rules check the answer 用规则核对回答 | Fast, free and predictable 快、免费、可预测 | Misses false claims that contain no code or number 漏掉不含代码或数字的假话 |
-| A second person approves 第二人审批 | One account cannot approve its own request 不能自己批自己 | Slower 更慢 |
-| Fallback is labelled `degraded` 降级会标明 | Nobody mistakes rules for the model 不会把规则当成模型 | Clients must show the label 前端要显示 |
+| Plan once instead of an open-ended loop 一次规划，而非循环 | What to read does not depend on what was read before 要读什么不依赖前一步 | A question that needs several dependent steps would need the loop 多步依赖的问题仍需循环 |
+| Code writes the facts 事实由代码写 | A status can never be missing or misquoted 状态不会遗漏或写错 | Answers read less naturally 语言不够自然 |
+| Schema built from the current state 按状态生成输出格式 | Small models follow a schema better than a prompt 小模型更听格式的话 | More code to maintain 代码更多 |
+| Two signals before a proposal 两个信号才创建提议 | The 3B model wanted to act on almost every bill 小模型总想操作 | Unusual wording is missed, and staff must rephrase 换种说法可能漏掉 |
+| A judge model for invented reasons 用评审模型找编造原因 | Rules cannot see them 规则看不出来 | Slower, and blocks some honest explanations 更慢，也会误拦 |
+| Permission filter before ranking 先过滤权限再排序 | Hidden text cannot leak or change scores 不会泄露 | The same filter must exist in the SQL SQL 里也要有 |
+| Reserve money before a paid call 调用前先预留费用 | Parallel calls cannot overspend 并发不会超支 | A failed call keeps its hold until the next day 失败的调用会占用当天额度 |
 
 ## Known limits 已知限制
 
-- **No real model result yet.** The 100% score belongs to offline rules, written alongside the test questions. It proves that the pipeline and gate work, not that a model is good. A real model still has to be measured. 100% 是离线规则的成绩，不代表模型质量；真实模型仍待评测。
-- **`verify()` is not a fact checker.** "AUTH_REJECTED because the battery is broken" passes, because it contains no false code or number. 它不能识别不含代码或数字的编造原因。
-- **The injection pattern is easy to avoid.** Permissions and read-only tools are the real protection. 正则容易绕过，真正的保护是权限和只读工具。
-- **SQLite and one server.** Use PostgreSQL before running several copies. The circuit breaker is also per process. 多副本前要换 PostgreSQL。
-- **The budget is checked before each call.** Calls running at the same time can go slightly over. 并发调用可能略微超支。
-- **Demo keys are not real sign-in.** Production needs OIDC, such as Entra ID or Cognito. 生产需要 OIDC。
-- **AWS was never deployed.** `infra/main.tf` passes `terraform validate` only. Bedrock was tested with a fake client. AWS 从未部署，Bedrock 只用模拟客户端测试。
-- **All data is synthetic.** 数据均为合成。
+- **Small, synthetic data.** Forty held-out questions about ten orders. The questions, the labels and the system share one author, so real users will ask things that are not covered. 数据小且为合成，出题与开发是同一作者。
+- **The score does not read explanations.** It checks status, sources and required codes. Some answers that pass still contain a weak sentence. 自动评分不检查解释的质量。
+- **The judge works only with Ollama so far.** With Bedrock, only the rule checks run. 评审模型目前只支持 Ollama。
+- **The injection pattern is easy to avoid.** Permissions and read-only tools are the real protection. 真正的保护是权限和只读工具。
+- **Demo keys are not real sign-in.** Production needs OIDC. 生产需要 OIDC。
+- **AWS was never deployed.** The Terraform validates only, and Bedrock was tested with a fake client. AWS 从未部署。
+- **The rules engine still reads CSV files from local disk,** so each server needs the same inbox. 规则引擎仍读本地 CSV。
 
 ## Local to production 从本地到生产
 
 | Local 本地 | Production in Sydney 悉尼生产环境 |
 |---|---|
 | Demo keys | OIDC through an internal load balancer |
-| SQLite | RDS PostgreSQL, Multi-AZ |
-| Search in memory | OpenSearch or pgvector, with the same permission filter |
+| SQLite, or PostgreSQL in Docker | RDS PostgreSQL, Multi-AZ |
+| Search in memory, or pgvector | pgvector, or OpenSearch at larger scale, with the same permission filter |
 | Ollama | Bedrock. Check whether the model or inference profile keeps data in Australia |
 | `/v2/metrics` | CloudWatch or Datadog, with alerts on review rate, latency and spend |
 | Evaluation on your Mac | Evaluation in CI, plus weekly samples of real traffic checked by people |

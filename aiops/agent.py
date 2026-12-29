@@ -117,7 +117,8 @@ class Assistant:
 
         # Code reads everything the plan needs, within this person's permissions.
         toolbox = ToolBox(who, self.retriever, cutoff)
-        wanted = [("get_timeline", o) for o in orders if plan.session]
+        wanted = [("get_timeline", o) for o in orders
+                  if plan.session or action == "manual_inspection"]
         wanted += [("get_billing", o) for o in orders if plan.money or action != "none"]
         wanted = [(tool, o) for tool, o in wanted if tool in who.tools]
         if orders and not wanted:  # the plan chose nothing useful, so read what is allowed
