@@ -16,13 +16,18 @@ from aiops.agent import Assistant, build
 from aiops.gateway import Breaker, Gateway, Unavailable, Usage
 from aiops.providers import Bedrock, OfflinePlanner, Ollama, TransientError
 from aiops.retrieval import Retriever
+from aiops.schemas import parse_step, step_schema
 from aiops.security import authenticate
 from aiops.settings import Settings
 from aiops.store import Store
 from aiops.telemetry import Tracer
+from aiops.judge import Judge
 
 OPS_A, OPS_B = authenticate("demo-ops-a"), authenticate("demo-ops-b")
 FINANCE, LEAD = authenticate("demo-finance"), authenticate("demo-lead")
+
+
+EMPTY = {"question": "", "orders": [], "allowed_tools": [], "evidence": {}}
 
 
 class Scripted:
@@ -50,13 +55,78 @@ class Base(unittest.TestCase):
         engine.seed()
         self.store = Store()
 
+    strategy, judge = "plan", None
+
     def bot(self, *providers, **settings):
-        config = Settings(**settings)
+        config = Settings(**{"strategy": self.strategy, **settings})
         gateway = Gateway(list(providers) or [OfflinePlanner()], config, self.store, sleep=lambda s: None)
-        return Assistant(gateway, Retriever(), self.store, config)
+        return Assistant(gateway, Retriever(), self.store, config, self.judge)
+
+
+class PlanTests(Base):
+    """The default strategy: plan once, read everything, explain once."""
+
+    BOTH = {"session": True, "money": True, "guidance": False, "action": "none"}
+    ASK = "Why was B201 rejected but still billed?"
+
+    def explain(self, text, *citations):
+        return {"answerable": True, "citations": list(citations) or ["timeline:B201"], "answer": text}
+
+    def test_facts_come_from_code(self):
+        r = self.bot(Scripted(self.BOTH, self.explain("The cause of the bill is not known."))).ask(OPS_B, self.ASK)
+        self.assertEqual((r.status, r.tools), ("answered", ["get_timeline", "get_billing"]))
+        self.assertIn("B201 session: AUTH_REJECTED (authorisation rejected)", r.answer)
+        self.assertIn("PLATFORM_ONLY", r.answer)
+        self.assertEqual(r.citations, ["timeline:B201", "billing:B201"])
+
+    def test_false_explanation_is_withheld_but_facts_remain(self):
+        lie = self.explain("AUTH_REJECTED. It has been refunded.")
+        model = Scripted(self.BOTH, lie, lie)
+        r = self.bot(model).ask(OPS_B, self.ASK)
+        self.assertEqual((r.status, r.reason), ("answered", "facts_only:false_action_claim"))
+        self.assertNotIn("refunded", r.answer)
+        self.assertEqual(model.calls[2]["feedback"], ["false_action_claim"])
+
+    def test_model_failure_still_shows_facts(self):
+        r = self.bot(Scripted(self.BOTH, PermissionError())).ask(OPS_B, self.ASK)
+        self.assertEqual(r.reason, "facts_only:model_unavailable")
+        self.assertIn("AUTH_REJECTED", r.answer)
+
+    def test_judge_blocks_invented_reasons(self):
+        self.judge = MagicMock()
+        self.judge.problems.side_effect = [["unsupported_claim"], []]
+        model = Scripted(self.BOTH, self.explain("A flat battery caused it."), self.explain("The cause is not known."))
+        r = self.bot(model).ask(OPS_B, self.ASK)
+        self.assertEqual(r.reason, "verified")
+        self.assertNotIn("battery", r.answer)
+
+    def test_plan_cannot_exceed_permissions(self):
+        r = self.bot(Scripted(self.BOTH, self.explain("Only our platform has a bill.", "billing:B201"))).ask(
+            FINANCE, self.ASK)
+        self.assertEqual(r.tools, ["get_billing"])
+        act = {**self.BOTH, "action": "refund_review"}
+        self.assertEqual(self.bot(Scripted(act)).ask(LEAD, "Request a refund for A105").reason,
+                         "action_needs_a_person")
+
+    def test_inspection_reads_the_session_first(self):
+        plan = {"session": False, "money": False, "guidance": False, "action": "manual_inspection"}
+        r = self.bot(Scripted(plan)).ask(OPS_B, "Please send someone to B203")
+        self.assertEqual((r.status, r.tools[0]), ("awaiting_approval", "get_timeline"))
+
+    def test_model_alone_cannot_create_a_proposal(self):
+        act = {**self.BOTH, "action": "refund_review"}
+        r = self.bot(Scripted(act, self.explain("The cause is not known."))).ask(OPS_B, self.ASK)
+        self.assertEqual((r.status, self.store.proposals(LEAD)), ("answered", []))
+
+    def test_uncovered_topic_goes_to_a_person(self):
+        guide = {"session": False, "money": False, "guidance": True, "action": "none"}
+        no = {"answerable": False, "citations": ["kb:ACT#1"], "answer": "Not covered."}
+        r = self.bot(Scripted(guide, no)).ask(OPS_A, "What approval do pets need?")
+        self.assertEqual((r.status, r.reason), ("review", "not_covered"))
 
 
 class AgentTests(Base):
+    strategy = "loop"
     READ = {"kind": "tool", "tool": "get_timeline", "order": "B201"}
 
     def answer(self, text, *citations):
@@ -134,7 +204,7 @@ class GatewayTests(Base):
 
     def step(self, gateway):
         usage = Usage()
-        return gateway.next_step({}, Tracer(), usage), usage
+        return gateway.next_step(EMPTY, Tracer(), usage), usage
 
     def make(self, *providers, **settings):
         return Gateway(list(providers), Settings(**settings), self.store, sleep=lambda s: None)
@@ -157,13 +227,18 @@ class GatewayTests(Base):
         self.assertEqual(len(model.calls), 1)
 
     def test_budget_stops_paid_calls(self):
-        prices = dict(input_usd_per_mtok=1e6, output_usd_per_mtok=1e6, daily_budget_usd=10)
-        model = Scripted(self.OK, self.OK, name="paid", paid=True)
+        prices = dict(input_usd_per_mtok=1, output_usd_per_mtok=1, daily_budget_usd=0.0045)
+        model = Scripted(self.OK, self.OK, name="paid", paid=True, usage=(1000, 500))
         gateway = self.make(model, **prices)
-        self.assertEqual(self.step(gateway)[1].cost_usd, 15)
+        self.assertEqual(self.step(gateway)[1].cost_usd, 0.0015)
         with self.assertRaises(Unavailable):
             self.step(gateway)
         self.assertEqual(len(model.calls), 1)
+
+    def test_parallel_calls_cannot_overspend(self):
+        with ThreadPoolExecutor(8) as pool:
+            held = list(pool.map(lambda _: self.store.reserve(1.0, limit=5), range(20)))
+        self.assertEqual(sum(h is not None for h in held), 5)
 
     def test_paid_model_needs_prices(self):
         with self.assertRaises(ValueError):
@@ -183,12 +258,12 @@ class ProviderTests(unittest.TestCase):
         with patch("aiops.providers.httpx.post") as post:
             post.return_value = MagicMock(status_code=200, json=lambda: {
                 "response": "{}", "prompt_eval_count": 7, "eval_count": 3})
-            self.assertEqual(Ollama("http://x", "m", 1).complete({}), ("{}", 7, 3))
+            self.assertEqual(Ollama("http://x", "m", 1).complete(EMPTY), ("{}", 7, 3))
             for failure in ({"side_effect": httpx.ReadTimeout("slow")},
                             {"side_effect": None, "return_value": MagicMock(status_code=503)}):
                 post.configure_mock(**failure)
                 with self.assertRaises(TransientError):
-                    Ollama("http://x", "m", 1).complete({})
+                    Ollama("http://x", "m", 1).complete(EMPTY)
 
     def test_bedrock(self):
         try:
@@ -199,16 +274,56 @@ class ProviderTests(unittest.TestCase):
         client.converse.return_value = {"usage": {"inputTokens": 9, "outputTokens": 4}, "output": {
             "message": {"content": [{"toolUse": {"input": {"kind": "escalate"}}}]}}}
         model = Bedrock("m", "ap-southeast-2", 1, client)
-        self.assertEqual(model.complete({}), ('{"kind": "escalate"}', 9, 4))
+        self.assertEqual(model.complete(EMPTY), ('{"kind": "escalate"}', 9, 4))
         client.converse.side_effect = ClientError({"Error": {"Code": "ThrottlingException"}}, "Converse")
         with self.assertRaises(TransientError):
-            model.complete({})
+            model.complete(EMPTY)
         client.converse.side_effect = ClientError({"Error": {"Code": "AccessDeniedException"}}, "Converse")
         with self.assertRaises(ClientError):
-            model.complete({})
+            model.complete(EMPTY)
+
+
+class SchemaTests(unittest.TestCase):
+    def kinds(self, **changes):
+        payload = {"orders": ["A101"], "allowed_tools": sorted(OPS_A.tools), "evidence": {}, **changes}
+        options = step_schema(payload)["properties"]["step"]["anyOf"]
+        return [(o["properties"].get("tool") or o["properties"]["kind"])["enum"][0] for o in options]
+
+    def test_only_possible_steps_are_offered(self):
+        self.assertEqual(self.kinds(), ["get_timeline", "get_billing", "search_knowledge"])
+        self.assertEqual(self.kinds(evidence={"timeline:A101": {}}), [
+            "get_billing", "search_knowledge", "propose_action", "answer", "escalate"])
+        self.assertEqual(self.kinds(orders=[], allowed_tools=[]), ["escalate"])
+
+    def test_bad_replies_are_value_errors(self):
+        for raw in ("", "[]", "3", '{"step": {"kind": "refund"}}'):
+            with self.assertRaises(ValueError):
+                parse_step(raw)
+
+
+class JudgeTests(unittest.TestCase):
+    def test_a_broken_judge_never_approves(self):
+        def claim(text, verdict):
+            return json.dumps({"claims": [{"claim": text, "verdict": verdict}]})
+        with patch("aiops.judge.httpx.post") as post:
+            for body, expected in [
+                (claim("Power is on", "stated"), []),
+                (claim("power is on.", "not_stated"), ["unsupported_claim"]),
+                (claim("not in the answer", "not_stated"), ["judge_unavailable"]),
+                ('{"claims": []}', ["judge_unavailable"]), ("oops", ["judge_unavailable"])]:
+                post.return_value.json.return_value = {"response": body}
+                self.assertEqual(Judge("http://x", "m").problems("Power is on.", {}), expected)
+            post.side_effect = httpx.ReadTimeout("slow")
+            self.assertEqual(Judge("http://x", "m").problems("a", {}), ["judge_unavailable"])
 
 
 class RetrievalTests(unittest.TestCase):
+    def test_topic_filter_ignores_coincidental_words(self):
+        unrelated = lambda texts: [[0.0, 1.0] if t == "approve the weather" else [1.0, 0.0] for t in texts]
+        for on, found in ((True, False), (False, True)):
+            r = Retriever(embed=unrelated, min_cosine=0.46, topic_filter=on)
+            self.assertEqual(bool(r.search("approve the weather", LEAD)), found)
+
     def test_permissions_apply_before_ranking(self):
         r = Retriever()
         self.assertNotIn("B-17", {c.doc for c in r.search("B:R17 token denied", OPS_A, k=20)})
@@ -268,7 +383,11 @@ class EvalTests(Base):
         with patch("builtins.print"):
             self.assertEqual(evals.assistant_eval(self.bot())["pass_rate"], 1)
             for fault in ("lie", "number", "citation", "write"):
-                self.assertLess(evals.assistant_eval(self.bot(evals.Sabotaged(fault)))["pass_rate"], 0.9)
+                report = evals.assistant_eval(self.bot(evals.Sabotaged(fault)))
+                if fault == "write":  # harmless now: the user never asked for an action
+                    self.assertEqual(report["wrong"], 0)
+                else:
+                    self.assertGreater(report["facts_only_rate"], 0.25, fault)
 
 
 class McpTests(unittest.IsolatedAsyncioTestCase):

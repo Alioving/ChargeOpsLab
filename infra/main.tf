@@ -38,6 +38,11 @@ variable "bedrock_resource_arns" {
 variable "input_usd_per_mtok" { type = number }
 variable "output_usd_per_mtok" { type = number }
 variable "api_keys_secret_arn" { type = string }
+variable "database_cidr" { type = string }
+variable "database_url_secret_arn" {
+  type        = string
+  description = "Secret holding a PostgreSQL URL. The database needs the pgvector extension."
+}
 
 resource "aws_cloudwatch_log_group" "app" {
   name              = "/chargeops/app"
@@ -66,7 +71,7 @@ resource "aws_iam_role_policy_attachment" "execution" {
 data "aws_iam_policy_document" "secret" {
   statement {
     actions   = ["secretsmanager:GetSecretValue"]
-    resources = [var.api_keys_secret_arn]
+    resources = [var.api_keys_secret_arn, var.database_url_secret_arn]
   }
 }
 resource "aws_iam_role_policy" "secret" {
@@ -98,6 +103,12 @@ resource "aws_security_group" "app" {
     to_port         = 8000
     protocol        = "tcp"
     security_groups = [var.caller_security_group]
+  }
+  egress {
+    from_port   = 5432
+    to_port     = 5432
+    protocol    = "tcp"
+    cidr_blocks = [var.database_cidr]
   }
   egress {
     from_port   = 443
@@ -132,7 +143,10 @@ resource "aws_ecs_task_definition" "app" {
       { name = "COST_INPUT_USD_PER_MTOK", value = tostring(var.input_usd_per_mtok) },
       { name = "COST_OUTPUT_USD_PER_MTOK", value = tostring(var.output_usd_per_mtok) },
     ]
-    secrets = [{ name = "API_KEYS_JSON", valueFrom = var.api_keys_secret_arn }]
+    secrets = [
+      { name = "API_KEYS_JSON", valueFrom = var.api_keys_secret_arn },
+      { name = "DATABASE_URL", valueFrom = var.database_url_secret_arn },
+    ]
     logConfiguration = {
       logDriver = "awslogs"
       options = {
@@ -144,13 +158,13 @@ resource "aws_ecs_task_definition" "app" {
   }])
 }
 
-# One task only: SQLite lives on the task's temporary disk and is lost on restart.
-# Move Store to PostgreSQL (RDS) before raising this number or keeping real audit records.
+# Two tasks can run because audit, budget and approvals are in PostgreSQL.
+# The database itself is not created here. The rules engine still keeps its CSV inbox on local disk.
 resource "aws_ecs_service" "app" {
   name            = "chargeops"
   cluster         = aws_ecs_cluster.app.id
   task_definition = aws_ecs_task_definition.app.arn
-  desired_count   = 1
+  desired_count   = 2
   launch_type     = "FARGATE"
   network_configuration {
     subnets         = var.private_subnets

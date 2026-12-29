@@ -1,16 +1,19 @@
 """One door to every model: budget, retries, circuit breaker, validation and fallback."""
+import json
 import random
 import time
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, TypeVar
 
-from pydantic import ValidationError
-
-from .providers import Bedrock, OfflinePlanner, Ollama, Provider, TransientError
-from .schemas import Step
+from .providers import (
+    MAX_OUTPUT, Bedrock, OfflinePlanner, Ollama, Provider, TransientError, prompt_and_schema)
+from .schemas import Step, parse_step
 from .settings import Settings
 from .store import Store
 from .telemetry import Tracer
+
+
+T = TypeVar("T")
 
 
 class Unavailable(Exception):
@@ -52,30 +55,48 @@ class Gateway:
         self.sleep, self.attempts = sleep, attempts
         self.breakers = {p.name: Breaker() for p in providers}
 
+    def _cost(self, tokens_in: int, tokens_out: int) -> float:
+        return (tokens_in * self.settings.input_usd_per_mtok
+                + tokens_out * self.settings.output_usd_per_mtok) / 1e6
+
+    @staticmethod
+    def _most_tokens(payload: dict[str, Any]) -> int:
+        """Upper estimate: one token per UTF-8 byte, plus room for the tool schema."""
+        return len((prompt_and_schema(payload)[0] + json.dumps(payload, ensure_ascii=False)).encode()) + 2000
+
     def next_step(self, payload: dict[str, Any], tracer: Tracer, usage: Usage) -> Step:
+        return self.ask(payload, parse_step, tracer, usage)
+
+    def ask(self, payload: dict[str, Any], parse: Callable[[str], T], tracer: Tracer,
+            usage: Usage) -> T:
         for position, provider in enumerate(self.providers):
             breaker = self.breakers[provider.name]
             for attempt in range(self.attempts):
                 if not breaker.allows():
                     break
-                if provider.paid and self.store.spent_today() >= self.settings.daily_budget_usd:
-                    break
+                reservation = None
+                if provider.paid:
+                    held = self._cost(self._most_tokens(payload), MAX_OUTPUT)
+                    # If the call fails, the hold stays: a timed-out call may still be billed.
+                    reservation = self.store.reserve(held, self.settings.daily_budget_usd)
+                    if reservation is None:
+                        break
                 try:
                     with tracer.span("chat", **{"gen_ai.request.model": provider.name,
+                                                "task": payload.get("task", "step"),
                                                 "attempt": attempt + 1}) as attributes:
                         raw, tokens_in, tokens_out = provider.complete(payload)
                         cost = 0.0
                         if provider.paid:
-                            cost = (tokens_in * self.settings.input_usd_per_mtok
-                                    + tokens_out * self.settings.output_usd_per_mtok) / 1e6
-                            self.store.add_spend(cost)
+                            cost = self._cost(tokens_in, tokens_out)
+                            self.store.settle(reservation, cost)
                         usage.tokens_in += tokens_in
                         usage.tokens_out += tokens_out
                         usage.cost_usd += cost
                         attributes.update({"gen_ai.usage.input_tokens": tokens_in,
                                            "gen_ai.usage.output_tokens": tokens_out})
-                        step = Step.model_validate_json(raw)
-                except (TransientError, ValidationError) as exc:
+                        parsed = parse(raw)
+                except (TransientError, ValueError) as exc:
                     breaker.record(False)
                     if isinstance(exc, TransientError) and attempt + 1 < self.attempts:
                         self.sleep(0.2 * 2 ** attempt + random.uniform(0, 0.1))
@@ -86,7 +107,7 @@ class Gateway:
                 breaker.record(True)
                 usage.provider = provider.name
                 usage.degraded = usage.degraded or position > 0
-                return step
+                return parsed
         raise Unavailable
 
 

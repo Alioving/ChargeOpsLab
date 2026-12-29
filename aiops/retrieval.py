@@ -5,13 +5,16 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 import httpx
 
 from .security import Principal
 
 KNOWLEDGE = Path(__file__).resolve().parent.parent / "knowledge"
+# Measured cut-offs. With bge-m3 the right runbook scored 0.50 or more and off-topic questions 0.43 or
+# less (docs/RESULTS.md). nomic-embed-text overlaps, so it has no usable cut-off.
+TOPIC_CUTOFF = {"bge-m3": 0.46}
 Embedder = Callable[[list[str]], list[list[float]]]
 
 
@@ -77,9 +80,9 @@ def cosine(a: list[float], b: list[float]) -> float:
 
 class Retriever:
     def __init__(self, chunks: list[Chunk] | None = None, embed: Embedder = hashing_embedder,
-                 min_cosine: float = 0.2):
+                 min_cosine: float = 0.2, topic_filter: bool = False):
         self.chunks = load() if chunks is None else chunks
-        self.embed, self.min_cosine = embed, min_cosine
+        self.embed, self.min_cosine, self.topic_filter = embed, min_cosine, topic_filter
         self.words = {c.id: Counter(tokens(c.text)) for c in self.chunks}
         self._vectors: dict[str, list[float]] | None = None
         content = "".join(c.id + c.status + c.text for c in self.chunks)
@@ -109,7 +112,7 @@ class Retriever:
                 scores[chunk.id] = score
         return sorted(scores, key=lambda k: (-scores[k], k))
 
-    def dense(self, query: str, pool: list[Chunk]) -> list[str]:
+    def dense(self, query: str, pool: list[Chunk], who: Principal) -> list[str]:
         if self._vectors is None:
             vectors = self.embed([c.text for c in self.chunks])
             self._vectors = {c.id: v for c, v in zip(self.chunks, vectors, strict=True)}
@@ -124,10 +127,42 @@ class Retriever:
         if mode in ("hybrid", "lexical"):
             rankings.append(self.lexical(query, pool))
         if mode in ("hybrid", "dense"):
-            rankings.append(self.dense(query, pool))
+            rankings.append(self.dense(query, pool, who))
+            if self.topic_filter and not rankings[-1]:
+                return []  # nothing has a similar meaning, so shared words are a coincidence
         fused: Counter[str] = Counter()
         for ranking in rankings:
             for position, key in enumerate(ranking, 1):
                 fused[key] += 1 / (60 + position)
         by_id = {c.id: c for c in pool}
         return [by_id[key] for key in sorted(fused, key=lambda x: (-fused[x], x))[:k]]
+
+
+class PgRetriever(Retriever):
+    """Vectors live in PostgreSQL (pgvector). The same permission filter runs inside the SQL."""
+
+    def __init__(self, db: Any, model: str, **options: Any):
+        super().__init__(**options)
+        self.db, self.key = db, f"{self.version}:{model}"
+        with db.connection() as c:
+            c.execute("SELECT pg_advisory_xact_lock(710003)")  # only one server builds the index
+            c.execute("CREATE EXTENSION IF NOT EXISTS vector")
+            c.execute("CREATE TABLE IF NOT EXISTS kb_vectors(build TEXT, id TEXT, operator TEXT, "
+                      "scope TEXT, status TEXT, embedding vector, PRIMARY KEY(build, id))")
+            if c.execute("SELECT 1 FROM kb_vectors WHERE build=%s LIMIT 1", (self.key,)).fetchone():
+                return
+            vectors = self.embed([x.text for x in self.chunks])
+            for x, v in zip(self.chunks, vectors, strict=True):
+                c.execute("INSERT INTO kb_vectors VALUES (%s,%s,%s,%s,%s,%s::vector)",
+                          (self.key, x.id, x.operator, x.scope, x.status, str(v)))
+
+    def dense(self, query: str, pool: list[Chunk], who: Principal) -> list[str]:
+        target = str(self.embed([query])[0])
+        with self.db.connection() as c:
+            found = c.execute(
+                "SELECT id FROM (SELECT id, 1 - (embedding <=> %s::vector) AS score FROM kb_vectors "
+                "WHERE build=%s AND status='current' AND operator = ANY(%s) "
+                "AND (%s OR scope = ANY(%s))) AS ranked WHERE score >= %s ORDER BY score DESC, id",
+                (target, self.key, ["shared", *who.operators], who.role == "lead",
+                 ["all", who.role], self.min_cosine)).fetchall()
+        return [row["id"] for row in found]
