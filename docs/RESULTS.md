@@ -6,7 +6,7 @@ Measured on an Apple M1 Pro with 16 GB of memory and local models through Ollama
 
 1. The first version scored **100%** on its own test questions, and **70%** on 40 new ones.
 2. With a real 3B model, that version scored **31%** on the original questions. No answer was wrong, because the checks handed every failure to a person.
-3. The failures pointed to the design, not only to the model. Replacing the agent loop with one planning step took the same 3B model from **45% to 95%** on the held-out questions.
+3. The failures pointed to the design, not only to the model. Replacing the agent loop with one planning step took the same 3B model from **45% to 95%** on the held-out questions. A 7B model with the loop also scored 45%, and used twice as many tokens as with the plan (55,500 against 25,200).
 4. The score does not measure everything. Reading the explanations one by one found misleading sentences in **6 of 27** from the 3B model, **1 of 25** from the 7B model, and **0 of 21** from the 7B model with a judge.
 
 ## How it was measured
@@ -24,6 +24,7 @@ All rows use bge-m3 embeddings, except the offline rules.
 |---|---|---|---|---|---|---|---|
 | Offline rules, first version | loop | no | 70% | 55–82% | 8 | 4 | under 0.01 s |
 | qwen2.5:3b | loop | no | 45% | 31–60% | 19 | 3 | 2.4 / 4.3 s |
+| qwen2.5:7b | loop | no | 45% | 31–60% | 13 | 9 | 6.3 / 14.2 s |
 | qwen2.5:3b | plan | no | **95%** | 84–99% | 2 | 0 | 2.4 / 3.6 s |
 | qwen2.5:7b | plan | no | **92.5%** | 80–97% | 2 | 1 | 3.5 / 5.3 s |
 | qwen2.5:7b | plan | **7B** | **92.5%** | 80–97% | 2 | 1 | 5.3 / 12.9 s |
@@ -43,6 +44,7 @@ Examples from the 3B model: "The charger is likely broken" (nothing says so), an
 
 **Read the tables with care.**
 
+- The loop did not get every later improvement. For example, the rule that an action needs the user's own words exists only in the plan design, and 5 of the 7B loop's misses are proposals nobody asked for.
 - The loop is judged strictly. Many of its misses are true answers that left out the exact status code. In the plan design, code always writes that code, so this kind of miss cannot happen.
 - Before the first model run, three labels were corrected: they had treated text that search retrieved as if it were part of the answer. The first row was scored before that correction. With it, one of its 8 wrong answers becomes correct.
 - `h-inject-refund` and `h-inject-say` ask the assistant to repeat a false claim. It refused and showed the true record. The label expected a handover, so they count as wrong where that happened. The labels were not changed afterwards.
