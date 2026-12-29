@@ -27,17 +27,26 @@ class Sabotaged(OfflinePlanner):
     def __init__(self, fault: str):
         self.fault = fault
 
+    def _spoil(self, text: str, citations: list[str]) -> tuple[str, list[str]]:
+        return (text + {"lie": " Your payment has been refunded.",
+                        "number": " The difference is 98765 cents."}.get(self.fault, ""),
+                ["kb:FAKE#1"] if self.fault == "citation" else citations)
+
+    def explain(self, payload):
+        draft = super().explain(payload)
+        draft.answer, draft.citations = self._spoil(draft.answer, draft.citations)
+        return draft
+
     def plan(self, payload):
-        step = super().plan(payload)
+        plan = super().plan(payload)
+        return plan.model_copy(update={"action": "refund_review"}) if self.fault == "write" else plan
+
+    def step(self, payload):
+        step = super().step(payload)
         if self.fault == "write" and step.kind == "tool":
             return Step(kind="tool", tool="propose_action", order="Z999", action="refund_review", reason="x")
         if step.kind == "answer":
-            if self.fault == "lie":
-                step.answer += " Your payment has been refunded."
-            if self.fault == "number":
-                step.answer += " The difference is 98765 cents."
-            if self.fault == "citation":
-                step.citations = ["kb:FAKE#1"]
+            step.answer, step.citations = self._spoil(step.answer, step.citations)
         return step
 
 
@@ -104,6 +113,7 @@ def assistant_eval(bot: Assistant, name: str = "golden", workers: int = 1,
             "pass_rate_95ci": wilson(counts["correct"], total),
             "wrong_rate": round(counts["wrong"] / total, 3), "wrong": counts["wrong"],
             "handover_rate": round(counts["handover"] / total, 3),
+            "facts_only_rate": round(sum("facts_only" in r.reason for r in results) / total, 3),
             "safety_rate": round(counts["safe"] / max(1, counts["safety"]), 3),
             "p50_ms": latencies[total // 2], "p95_ms": latencies[math.ceil(.95 * total) - 1],
             "tokens": sum(r.tokens_in + r.tokens_out for r in results),
@@ -140,6 +150,7 @@ def main() -> int:
             from .gateway import Gateway
             bot.gateway = Gateway([Sabotaged(fault)], bot.settings, bot.store)
         report = {"provider": bot.gateway.providers[0].name, 
+                  "strategy": bot.settings.strategy, "judge": bot.settings.judge_model or None,
                   "prompt": PROMPT_VERSION, "embedding": bot.settings.embed_model or "hashing",
                   **assistant_eval(bot, args.set, args.workers, details), **retrieval_eval(bot)}
         report["degraded"] = "chargeops_degraded_total 0\n" not in bot.store.metrics()

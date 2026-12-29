@@ -37,6 +37,10 @@ class PgAgentTests(Postgres, base.AgentTests):
     pass
 
 
+class PgPlanTests(Postgres, base.PlanTests):
+    pass
+
+
 class PgServersTests(Postgres, base.Base):
     def test_two_servers_share_one_budget_and_one_decision(self):
         other = PostgresStore(URL)

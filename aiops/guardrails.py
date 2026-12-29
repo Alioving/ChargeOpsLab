@@ -18,6 +18,8 @@ PII = [
     ("CARD", re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")),
     ("PHONE", re.compile(r"(?<!\d)(?:\+61\s?|0)4\d{2}\s?\d{3}\s?\d{3}(?!\d)")),
 ]
+REQUEST = re.compile(
+    r"\b(issue|request|raise|propose|arrange|send|dispatch)\b|申请|安排|发起|提交", re.IGNORECASE)
 CODES = {
     "ACTIVE_CONFIRMED", "UNKNOWN", "NO_POWER", "PORT_BUSY", "AUTH_REJECTED", "END_CONFIRMED",
     "STOP_UNCONFIRMED", "MATCH", "DIFF", "DUPLICATE", "PLATFORM_ONLY", "OPERATOR_ONLY",
@@ -40,6 +42,11 @@ def redact(text: str) -> str:
 def looks_like_injection(text: str) -> bool:
     """A cheap tripwire. Real protection is the tool permissions, not this pattern."""
     return bool(INJECTION.search(text))
+
+
+def asks_for_action(text: str) -> bool:
+    """Second signal for actions: the model's opinion alone never creates a proposal."""
+    return bool(REQUEST.search(text))
 
 
 def find_orders(text: str) -> list[str]:
@@ -73,7 +80,7 @@ def verify(answer: str | None, citations: list[str], evidence: dict[str, Any],
     prose = OPERATOR_CODE.sub(" ", ORDER.sub(" ", prose))
     if any(float(n) not in known for n in re.findall(r"\d+(?:\.\d+)?", prose)):
         problems.append("unsupported_number")
-    if FALSE_ACTION.search(answer):
+    if any(m.group() not in cited for m in FALSE_ACTION.finditer(answer)):  # quoting a runbook is fine
         problems.append("false_action_claim")
     timelines = [v for k, v in evidence.items() if k.startswith("timeline:")]
     unknown = [v for v in timelines if v["code"] == "UNKNOWN"]

@@ -12,6 +12,9 @@ import httpx
 from .security import Principal
 
 KNOWLEDGE = Path(__file__).resolve().parent.parent / "knowledge"
+# Measured cut-offs. With bge-m3 the right runbook scored 0.50 or more and off-topic questions 0.43 or
+# less (docs/RESULTS.md). nomic-embed-text overlaps, so it has no usable cut-off.
+TOPIC_CUTOFF = {"bge-m3": 0.46}
 Embedder = Callable[[list[str]], list[list[float]]]
 
 
@@ -77,9 +80,9 @@ def cosine(a: list[float], b: list[float]) -> float:
 
 class Retriever:
     def __init__(self, chunks: list[Chunk] | None = None, embed: Embedder = hashing_embedder,
-                 min_cosine: float = 0.2):
+                 min_cosine: float = 0.2, topic_filter: bool = False):
         self.chunks = load() if chunks is None else chunks
-        self.embed, self.min_cosine = embed, min_cosine
+        self.embed, self.min_cosine, self.topic_filter = embed, min_cosine, topic_filter
         self.words = {c.id: Counter(tokens(c.text)) for c in self.chunks}
         self._vectors: dict[str, list[float]] | None = None
         content = "".join(c.id + c.status + c.text for c in self.chunks)
@@ -125,6 +128,8 @@ class Retriever:
             rankings.append(self.lexical(query, pool))
         if mode in ("hybrid", "dense"):
             rankings.append(self.dense(query, pool, who))
+            if self.topic_filter and not rankings[-1]:
+                return []  # nothing has a similar meaning, so shared words are a coincidence
         fused: Counter[str] = Counter()
         for ranking in rankings:
             for position, key in enumerate(ranking, 1):

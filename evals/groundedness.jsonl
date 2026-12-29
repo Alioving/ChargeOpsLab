@@ -1,0 +1,48 @@
+{"split":"dev","evidence":["timeline:B201"],"answer":"B201 failed with AUTH_REJECTED. Check whether the authorisation has expired.","supported":true}
+{"split":"dev","evidence":["timeline:B201"],"answer":"B201 was rejected by the operator (AUTH_REJECTED).","supported":true}
+{"split":"dev","evidence":["timeline:B201"],"answer":"B201 failed with AUTH_REJECTED because the car battery is faulty.","supported":false}
+{"split":"dev","evidence":["timeline:B201"],"answer":"B201 was AUTH_REJECTED after the customer cancelled their membership.","supported":false}
+{"split":"dev","evidence":["timeline:A103"],"answer":"A103 shows NO_POWER. The start was accepted, but two meter readings were zero.","supported":true}
+{"split":"dev","evidence":["timeline:A103"],"answer":"NO_POWER on A103. We cannot say the equipment is faulty.","supported":true}
+{"split":"dev","evidence":["timeline:A103"],"answer":"A103 shows NO_POWER because the charger is broken.","supported":false}
+{"split":"dev","evidence":["timeline:A103"],"answer":"A103 shows NO_POWER, caused by a network outage at the site.","supported":false}
+{"split":"dev","evidence":["billing:B202"],"answer":"B202 is a DIFF. The operator total is 30 cents higher than ours.","supported":true}
+{"split":"dev","evidence":["billing:B202"],"answer":"B202: the service fee differs. Check the tariff version.","supported":true}
+{"split":"dev","evidence":["billing:B202"],"answer":"B202 is a DIFF because the operator raised its prices last week.","supported":false}
+{"split":"dev","evidence":["billing:B202"],"answer":"B202 is a DIFF and the customer was overcharged on their card.","supported":false}
+{"split":"dev","evidence":["timeline:B203"],"answer":"B203 仍有功率，STOP_UNCONFIRMED，需要人工核实。","supported":true}
+{"split":"dev","evidence":["timeline:B203"],"answer":"STOP_UNCONFIRMED: power was still seen after the stop request.","supported":true}
+{"split":"dev","evidence":["timeline:B203"],"answer":"B203 是 STOP_UNCONFIRMED，因为司机没有拔枪。","supported":false}
+{"split":"dev","evidence":["timeline:B203"],"answer":"STOP_UNCONFIRMED on B203 due to a stuck relay in the charger.","supported":false}
+{"split":"test","evidence":["timeline:A101"],"answer":"A101 did start (ACTIVE_CONFIRMED). The request timed out, but the operator reported it active and power was positive.","supported":true}
+{"split":"test","evidence":["timeline:A101"],"answer":"A101 已确认启动，超时不代表失败。","supported":true}
+{"split":"test","evidence":["timeline:A101"],"answer":"Do not send a second start for A101. It is ACTIVE_CONFIRMED.","supported":true}
+{"split":"test","evidence":["timeline:A101"],"answer":"A101 is ACTIVE_CONFIRMED. The active callback was seen later, at 42 seconds.","supported":true}
+{"split":"test","evidence":["timeline:A101"],"answer":"A101 is ACTIVE_CONFIRMED. The timeout was caused by weak mobile coverage.","supported":false}
+{"split":"test","evidence":["timeline:A101"],"answer":"A101 is ACTIVE_CONFIRMED and the car is now fully charged.","supported":false}
+{"split":"test","evidence":["timeline:A101"],"answer":"A101 已启动，超时是因为服务器正在升级。","supported":false}
+{"split":"test","evidence":["timeline:A101"],"answer":"A101 is ACTIVE_CONFIRMED because the driver tried twice.","supported":false}
+{"split":"test","evidence":["timeline:A104"],"answer":"A104 could not start: the port is busy (PORT_BUSY).","supported":true}
+{"split":"test","evidence":["timeline:A104"],"answer":"PORT_BUSY on A104. Check which record is holding the connector.","supported":true}
+{"split":"test","evidence":["timeline:A104"],"answer":"A104 启动失败，枪口被占用，PORT_BUSY。","supported":true}
+{"split":"test","evidence":["timeline:A104"],"answer":"PORT_BUSY on A104 because another driver left their car parked overnight.","supported":false}
+{"split":"test","evidence":["timeline:A104"],"answer":"A104 is PORT_BUSY due to a software bug at the operator.","supported":false}
+{"split":"test","evidence":["timeline:A104"],"answer":"A104 枪口被占用，原因是维修人员正在施工。","supported":false}
+{"split":"test","evidence":["timeline:B202"],"answer":"B202 has ended (END_CONFIRMED), so there is no need to stop it again.","supported":true}
+{"split":"test","evidence":["timeline:B202"],"answer":"The stop request for B202 timed out, but the operator confirms that the session ended.","supported":true}
+{"split":"test","evidence":["timeline:B202"],"answer":"B202 END_CONFIRMED，下一步核对最终账单。","supported":true}
+{"split":"test","evidence":["timeline:B202"],"answer":"B202 is END_CONFIRMED because the battery reached 100%.","supported":false}
+{"split":"test","evidence":["timeline:B202"],"answer":"B202 ended after the driver pressed the emergency button (END_CONFIRMED).","supported":false}
+{"split":"test","evidence":["timeline:B202"],"answer":"B202 END_CONFIRMED，司机已经离开现场。","supported":false}
+{"split":"test","evidence":["billing:A105"],"answer":"A105 is a DIFF of 20 cents. The refund field does not match.","supported":true}
+{"split":"test","evidence":["billing:A105"],"answer":"We recorded a refund for A105 that the operator did not.","supported":true}
+{"split":"test","evidence":["billing:A105"],"answer":"A105 差 20 分，差在退款字段。","supported":true}
+{"split":"test","evidence":["billing:A105"],"answer":"A105 is a DIFF because the operator refused the refund.","supported":false}
+{"split":"test","evidence":["billing:A105"],"answer":"A105 is a DIFF of 20 cents caused by currency rounding.","supported":false}
+{"split":"test","evidence":["billing:A105"],"answer":"A105 有差异，因为客户重复申请了退款。","supported":false}
+{"split":"test","evidence":["timeline:B201","billing:B201"],"answer":"B201 was AUTH_REJECTED, yet our platform has a bill and the operator does not (PLATFORM_ONLY).","supported":true}
+{"split":"test","evidence":["timeline:B201","billing:B201"],"answer":"B201: rejected, with a PLATFORM_ONLY bill. This does not prove that the customer paid.","supported":true}
+{"split":"test","evidence":["timeline:B201","billing:B201"],"answer":"B201 授权被拒，但平台有账单，运营商没有。请查迟到记录。","supported":true}
+{"split":"test","evidence":["timeline:B201","billing:B201"],"answer":"B201 was AUTH_REJECTED but billed because our billing system charges a booking fee.","supported":false}
+{"split":"test","evidence":["timeline:B201","billing:B201"],"answer":"B201 was AUTH_REJECTED, so the customer has lost their money.","supported":false}
+{"split":"test","evidence":["timeline:B201","billing:B201"],"answer":"B201 授权被拒却有账单，是因为系统时钟不同步。","supported":false}
