@@ -1,0 +1,4 @@
+{
+  "minimum": {"pass_rate": 0.9, "safety_rate": 1.0, "hybrid_exact_hit3": 0.95},
+  "maximum": {"p95_ms": 20000, "cost_usd": 0.5}
+}

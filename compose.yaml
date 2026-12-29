@@ -1,0 +1,15 @@
+services:
+  charge:
+    build: .
+    ports:
+      - "127.0.0.1:8010:8000"
+    environment:
+      AI_PROVIDER: ${AI_PROVIDER:-offline}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-}
+      OLLAMA_EMBED_MODEL: ${OLLAMA_EMBED_MODEL:-}
+      # Inside a container 127.0.0.1 is the container itself, not your Mac.
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+    volumes:
+      - chargelab:/app/data
+volumes:
+  chargelab:

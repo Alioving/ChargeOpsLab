@@ -1,0 +1,31 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ChargeOps AI console</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f5f6;color:#132f38;font:16px/1.6 system-ui,sans-serif}
+header{background:#12373f;color:#fff;padding:16px 24px}header a{color:#aff2dd}main{max-width:960px;margin:auto;padding:16px}
+section{background:#fff;border:1px solid #dae5e7;border-radius:12px;padding:20px;margin:16px 0}h2{font-size:19px;margin:0 0 12px}
+textarea,select,button{font:inherit;padding:8px 12px;border:1px solid #b4c6cc;border-radius:8px;background:#fff;color:inherit}
+textarea{width:100%;min-height:76px}button{cursor:pointer}button.main{background:#076856;color:#fff}.bar{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px}
+#answer{white-space:pre-wrap;overflow-wrap:anywhere}table{width:100%;border-collapse:collapse;font-size:14px}td,th{text-align:left;padding:7px;border-bottom:1px solid #dce6e9;overflow-wrap:anywhere}#error{color:#9b361c}small{color:#506b76}
+</style>
+<header><b>ChargeOps AI console</b> · <a href="/">Operations dashboard 工作台</a> · <a href="/docs">API</a></header>
+<main><div id="error" role="alert"></div>
+<section><h2>Ask 提问</h2><textarea id="question" aria-label="Question">Why was B201 rejected but still billed, and what should I do next?</textarea>
+<div class="bar"><label>Identity 身份 <select id="key"><option value="demo-ops-b">Ben, ops, operator B</option><option value="demo-ops-a">Olivia, ops, operator A</option><option value="demo-finance">Fiona, finance</option><option value="demo-lead">Liam, lead</option></select></label>
+<button class="main" id="ask">Ask 提问</button></div><small>Demo identities work only in the local environment. 演示身份仅限本地。</small></section>
+<section><h2 id="status">Answer 回答</h2><div id="answer">No question yet. 尚未提问。</div><p><small id="meta"></small></p></section>
+<section><h2>Trace 执行轨迹</h2><div id="trace"></div></section>
+<section><h2>Approvals 审批</h2><div id="approvals"></div></section></main>
+<script>
+const el=id=>document.getElementById(id)
+async function call(path,body){
+  el('error').textContent=''
+  const r=await fetch(path,{method:body?'POST':'GET',headers:{'X-API-Key':el('key').value,'Content-Type':'application/json'},body:body&&JSON.stringify(body)})
+  const j=await r.json();if(!r.ok)throw Error(typeof j.detail==='string'?j.detail:'Check the input');return j}
+function table(id,heads,rows){const t=document.createElement('table');for(const row of [heads,...rows]){const tr=t.insertRow();for(const x of row){const c=document.createElement(row===heads?'th':'td');x instanceof Node?c.append(x):c.textContent=x;tr.append(c)}}el(id).replaceChildren(rows.length?t:'None 无')}
+async function approvals(){const list=await call('/v2/proposals');table('approvals',['#','Order','Action','By','Status',''],list.map(p=>{const box=document.createElement('span');if(p.status==='pending'&&el('key').value==='demo-lead')for(const ok of [true,false]){const b=document.createElement('button');b.textContent=ok?'Approve 批准':'Reject 拒绝';b.onclick=()=>call(`/v2/proposals/${p.id}/decision`,{approve:ok}).then(approvals);box.append(b,' ')}return [p.id,p.order_id,p.action,p.requested_by,p.status,box]}))}
+el('ask').onclick=async()=>{el('ask').disabled=true;try{const r=await call('/v2/assist',{question:el('question').value});el('status').textContent='Answer 回答: '+r.status+' ('+r.reason+')';el('answer').textContent=r.answer
+el('meta').textContent=`Sources: ${r.citations.join(', ')||'none'} | ${r.provider}${r.degraded?' (fallback)':''} | ${r.ms} ms | ${r.tokens_in}+${r.tokens_out} tokens | US$${r.cost_usd}`
+const t=await call('/v2/traces/'+r.trace_id);table('trace',['Span','ms','Attributes'],t.spans.map(s=>[s.name,s.ms,JSON.stringify(s.attributes)]));await approvals()}finally{el('ask').disabled=false}}
+el('key').onchange=approvals;addEventListener('unhandledrejection',e=>el('error').textContent=e.reason.message);approvals()
+</script></html>

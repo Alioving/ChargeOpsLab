@@ -1,0 +1,14 @@
+{"group":"exact","key":"demo-ops-a","query":"A:R17","doc":"A-17"}
+{"group":"exact","key":"demo-ops-b","query":"B:R17","doc":"B-17"}
+{"group":"exact","key":"demo-ops-a","query":"NO_POWER","doc":"A-P"}
+{"group":"exact","key":"demo-ops-b","query":"STOP_UNCONFIRMED","doc":"B-S"}
+{"group":"exact","key":"demo-finance","query":"DUPLICATE rows","doc":"REC"}
+{"group":"exact","key":"demo-ops-a","query":"回调积压","doc":"A-T"}
+{"group":"exact","key":"demo-ops-b","query":"授权有效期","doc":"B-17"}
+{"group":"exact","key":"demo-finance","query":"payment ledger","doc":"B-FIN"}
+{"group":"paraphrase","key":"demo-ops-a","query":"somebody else's car is plugged in","doc":"A-17"}
+{"group":"paraphrase","key":"demo-ops-a","query":"vehicle connected but the battery percentage never rises","doc":"A-P"}
+{"group":"paraphrase","key":"demo-ops-b","query":"driver's membership was turned down","doc":"B-17"}
+{"group":"paraphrase","key":"demo-ops-b","query":"electricity keeps flowing though we told it to finish","doc":"B-S"}
+{"group":"paraphrase","key":"demo-ops-a","query":"谁有权同意这个申请","doc":"ACT"}
+{"group":"paraphrase","key":"demo-finance","query":"the same transaction appears twice in the file","doc":"REC"}

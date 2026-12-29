@@ -1,0 +1,60 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ChargeOps · 充电运营工作台</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f5f6;color:#132f38;font:16px/1.7 system-ui,sans-serif}main,header div{max-width:1120px;margin:auto;padding:18px 24px}header{background:#12373f;color:white}header b{font-size:24px}a{color:#aff2dd}section{background:white;border:1px solid #dae5e7;border-radius:16px;padding:24px;margin:20px 0}button,select,input{font:inherit;background:white;color:inherit;border:1px solid #c6d5dc;border-radius:9px;padding:8px 12px}button{cursor:pointer}button:hover{border-color:#078069}button.primary{background:#076856;color:white}.bar,header div{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header div{justify-content:space-between}.result{background:#e6f6f0;border-left:4px solid #218560;padding:14px 20px;margin:16px 0}h2,h1{margin:6px 0 16px;line-height:1.35}h1{font-size:30px}h2{font-size:21px}small{color:#506b76}table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left;font-size:15px}td,th{padding:10px;border-bottom:1px solid #dce6e9}th{background:#f3f7f8}.scroll{overflow:auto}#error{color:#9b361c}.result:empty{display:none}#brief{white-space:pre-line}button.link{padding:3px 8px;color:#006b58}p{margin:8px 0}code{overflow-wrap:anywhere}@media(max-width:640px){section{padding:14px}main{padding:10px}h1{font-size:25px}input{max-width:100%}}
+</style>
+<header><div><b>ChargeOps</b><span>本地实验室　·　<a href="/console">AI 助手</a>　·　<a href="/docs">API 文档</a></span></div></header>
+<main><h1>充电运营工作台</h1><small>合成数据 · 两个只读工作流 · 无真实充电、扣款或退款能力</small><div id="error" role="alert"></div>
+<section id="incident"><h2>01　排查充电异常</h2>
+<div class="bar"><select id="order" aria-label="订单"><option>A101</option><option>A102</option><option>A103</option><option>A104</option><option>B201</option><option>B202</option><option>B203</option><option>B204</option></select>
+<label>观察时点 <select id="cut"><option>5</option><option>15</option><option selected>20</option><option>60</option></select> 秒</label>
+<button class="primary" id="go">重新排查</button><button id="ai">生成排障交接</button></div>
+<div id="reason" class="result"></div><div id="trace" class="scroll"></div></section>
+<section><h2>02　每日充电对账</h2><div class="bar"><input id="day" type="date" aria-label="结算日" value="2026-12-26"><button class="primary" id="run">运行对账</button><button id="sum">生成差异交接</button></div>
+<p><small>初始样本日为 2026-12-26。日期按结算日选择。金额以澳分计，差额 = 运营商 − 平台。</small></p>
+<div id="totals" class="result"></div><div id="rows" class="scroll"></div>
+<p id="schedule"></p><a href="/runs" style="color:#086657" target="_blank">查看批次指纹</a></section>
+<section><h2>值班交接</h2><div id="brief">可选 Ollama 解读，默认只运行规则。AI 输出不能改写排障结论或账单。</div></section>
+<script>
+const el=id=>document.getElementById(id)
+async function req(path,post=false){
+ el('error').textContent=''
+ const r=await fetch(path,{method:post?'POST':'GET'});const j=await r.json()
+ if(!r.ok)throw Error(typeof j.detail==='string'?j.detail:'请检查日期或输入')
+ return j
+}
+window.onunhandledrejection=e=>{el('error').textContent=e.reason.message}
+function grid(id,headers,rows){
+ const t=document.createElement('table')
+ for(const row of [headers,...rows]){
+ const tr=t.insertRow()
+ for(const x of row){const td=document.createElement(row===headers?'th':'td');if(x instanceof Node)td.append(x);else td.textContent=x;tr.append(td)}}
+ el(id).replaceChildren(t)
+}
+async function diagnosis(){
+ const order=el('order').value,cut=el('cut').value
+ const j=await req('/diagnose/'+order+'?cutoff='+cut)
+ if(order!==el('order').value||cut!==el('cut').value)return
+ el('reason').textContent=j.code+' · '+j.reason+'。下一步建议：'+j.next
+ grid('trace',['事件 ID','发生（秒）','可见（秒）','原始事实'],j.evidence.map(e=>[e.id,e.event_s,e.observed_s,e.fact]))
+}
+async function run(){
+ const j=await req('/daily/'+el('day').value,true)
+ el('rows').replaceChildren()
+ if(!j.rows){el('totals').textContent=j.status+' · '+j.message;return}
+ el('totals').textContent='批次 #'+j.run+(j.reused?'（复用）':'（新建）')+'　异常 '+j.exceptions+' / '+j.rows.length+'　原始总差 '+j.raw_delta_cents+' 分　唯一配对净差 '+j.paired_delta_cents+' 分'
+ grid('rows',['会话','差异类型','净差（分）','字段','下一步','排障证据'],j.rows.map(r=>{
+ let b='暂无轨迹'
+ if(r.incident){b=document.createElement('button');b.className='link';b.textContent=r.incident.code;b.onclick=()=>{el('order').value=r.order;el('cut').value='60';diagnosis();el('incident').scrollIntoView()}}
+ return [r.order,r.status,r.delta_cents??'—',r.fields.join(', ')||'—',r.next,b]}))
+}
+async function summary(daily){
+ const target=daily?'daily':el('order').value, label=daily?el('day').value:target+' / '+el('cut').value+'s'
+ const j=await req('/brief/'+target+'?day='+el('day').value+'&cutoff='+el('cut').value,true)
+ el('brief').textContent=label+' · '+j.mode+' · '+j.summary;el('brief').scrollIntoView()
+}
+el('go').onclick=el('order').onchange=el('cut').onchange=diagnosis
+el('run').onclick=run;el('day').onchange=()=>{el('rows').replaceChildren();el('totals').textContent='请重新运行对账'}
+el('ai').onclick=()=>summary(false);el('sum').onclick=()=>summary(true)
+diagnosis()
+req('/readyz').then(j=>el('schedule').textContent='每天 '+j.schedule+' 起，每 5 分钟检查最近三个到期账期。最近检查：'+j.last_check.map(x=>x.join(' ')).join(' / '))
+</script></html>

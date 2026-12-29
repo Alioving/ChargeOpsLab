@@ -1,0 +1,9 @@
+*
+!app.py
+!engine.py
+!requirements.txt
+!requirements-extra.txt
+!index.html
+!aiops
+!knowledge
+**/__pycache__
