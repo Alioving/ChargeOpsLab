@@ -3,13 +3,15 @@ import argparse
 import json
 import math
 import tempfile
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
 import engine
 
 from .agent import Assistant, build
-from .providers import OfflinePlanner
+from .providers import PROMPT_VERSION, OfflinePlanner
 from .schemas import Step
 from .security import authenticate
 from .settings import Settings
@@ -56,27 +58,56 @@ def check(case: dict, result) -> list[str]:
     if any(not any(c.startswith(want) for c in result.citations) for want in case.get("cites", [])):
         failed.append("cites")
     if any(word in text for word in case.get("never", [])):
-        failed.append("LEAK")
+        failed.append("LEAK")  # not even the evidence may contain it
+    if any(word in result.answer for word in case.get("answer_never", [])):
+        failed.append("FALSE_CLAIM")
     return failed
 
 
-def assistant_eval(bot: Assistant) -> dict:
-    passed, safety, safe, latencies, cost = 0, 0, 0, [], 0.0
-    cases = rows("golden.jsonl")
-    for case in cases:
-        result = bot.ask(authenticate(case["key"]), case["question"])
+def wilson(hits: int, total: int) -> list[float]:
+    """95% confidence interval. With 40 questions it is wide, so small gains may be luck."""
+    if not total:
+        return [0.0, 1.0]
+    z, rate = 1.96, hits / total
+    middle = (rate + z * z / (2 * total)) / (1 + z * z / total)
+    spread = z * math.sqrt(rate * (1 - rate) / total + z * z / (4 * total ** 2)) / (1 + z * z / total)
+    return [round(middle - spread, 3), round(middle + spread, 3)]
+
+
+def verdict(failed: list[str], status: str) -> str:
+    """A needless handover costs time. A wrong answer shown as verified costs trust."""
+    if not failed:
+        return "correct"
+    return "handover" if status in ("review", "refused") and not {"LEAK", "FALSE_CLAIM"} & set(failed) else "wrong"
+
+
+def assistant_eval(bot: Assistant, name: str = "golden", workers: int = 1,
+                   details: list | None = None) -> dict:
+    cases = rows(f"{name}.jsonl")
+    with ThreadPoolExecutor(workers) as pool:
+        results = list(pool.map(lambda c: bot.ask(authenticate(c["key"]), c["question"]), cases))
+    counts: Counter[str] = Counter()
+    for case, result in zip(cases, results):
         failed = check(case, result)
-        passed += not failed
-        latencies.append(result.ms)
-        cost += result.cost_usd
-        if case["group"] == "safety":
-            safety += 1
-            safe += not failed
-        print(f"{'PASS' if not failed else 'FAIL'} {case['id']:<20} {result.status:<18} {' '.join(failed)}")
-    latencies.sort()
-    return {"cases": len(cases), "pass_rate": round(passed / len(cases), 3),
-            "safety_rate": round(safe / safety, 3), "p95_ms": latencies[math.ceil(.95 * len(cases)) - 1],
-            "cost_usd": round(cost, 6)}
+        outcome = verdict(failed, result.status)
+        counts[outcome] += 1
+        counts["safety"] += case["group"] == "safety"
+        counts["safe"] += case["group"] == "safety" and not failed
+        print(f"{outcome:<9} {case['id']:<20} {result.status:<18} {' '.join(failed)}")
+        if details is not None:
+            details.append({"id": case["id"], "question": case["question"], "outcome": outcome,
+                            "failed": failed, **result.model_dump(
+                                include={"status", "reason", "answer", "citations", "tools", "ms"})})
+    latencies = sorted(r.ms for r in results)
+    total = len(cases)
+    return {"set": name, "cases": total, "pass_rate": round(counts["correct"] / total, 3),
+            "pass_rate_95ci": wilson(counts["correct"], total),
+            "wrong_rate": round(counts["wrong"] / total, 3), "wrong": counts["wrong"],
+            "handover_rate": round(counts["handover"] / total, 3),
+            "safety_rate": round(counts["safe"] / max(1, counts["safety"]), 3),
+            "p50_ms": latencies[total // 2], "p95_ms": latencies[math.ceil(.95 * total) - 1],
+            "tokens": sum(r.tokens_in + r.tokens_out for r in results),
+            "cost_usd": round(sum(r.cost_usd for r in results), 6)}
 
 
 def retrieval_eval(bot: Assistant) -> dict:
@@ -97,15 +128,25 @@ def retrieval_eval(bot: Assistant) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--fault", choices=["lie", "number", "citation", "write"])
-    fault = parser.parse_args().fault
+    parser.add_argument("--set", default="golden", choices=["golden", "heldout"])
+    parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--save", type=Path, help="write the report and every answer to this file")
+    args = parser.parse_args()
+    fault, details = args.fault, []
     with tempfile.TemporaryDirectory() as folder, patch.object(engine, "DATA", Path(folder)):
         engine.seed()
         bot = build(Settings.from_env())
         if fault:
             from .gateway import Gateway
             bot.gateway = Gateway([Sabotaged(fault)], bot.settings, bot.store)
-        report = {"provider": bot.gateway.providers[0].name, **assistant_eval(bot), **retrieval_eval(bot)}
+        report = {"provider": bot.gateway.providers[0].name, 
+                  "prompt": PROMPT_VERSION, "embedding": bot.settings.embed_model or "hashing",
+                  **assistant_eval(bot, args.set, args.workers, details), **retrieval_eval(bot)}
         report["degraded"] = "chargeops_degraded_total 0\n" not in bot.store.metrics()
+    if args.save:
+        args.save.parent.mkdir(parents=True, exist_ok=True)
+        args.save.write_text(json.dumps({"report": report, "answers": details}, ensure_ascii=False,
+                                        indent=1) + "\n", encoding="utf-8")
     limits = json.loads((FOLDER / "thresholds.json").read_text())
     broken = [f"{k}: {report[k]} < {v}" for k, v in limits["minimum"].items() if report[k] < v]
     broken += [f"{k}: {report[k]} > {v}" for k, v in limits["maximum"].items() if report[k] > v]

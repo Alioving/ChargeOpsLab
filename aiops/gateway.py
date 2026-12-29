@@ -1,4 +1,5 @@
 """One door to every model: budget, retries, circuit breaker, validation and fallback."""
+import json
 import random
 import time
 from dataclasses import dataclass
@@ -6,7 +7,7 @@ from typing import Any, Callable
 
 from pydantic import ValidationError
 
-from .providers import Bedrock, OfflinePlanner, Ollama, Provider, TransientError
+from .providers import MAX_OUTPUT, SYSTEM, Bedrock, OfflinePlanner, Ollama, Provider, TransientError
 from .schemas import Step
 from .settings import Settings
 from .store import Store
@@ -52,23 +53,36 @@ class Gateway:
         self.sleep, self.attempts = sleep, attempts
         self.breakers = {p.name: Breaker() for p in providers}
 
+    def _cost(self, tokens_in: int, tokens_out: int) -> float:
+        return (tokens_in * self.settings.input_usd_per_mtok
+                + tokens_out * self.settings.output_usd_per_mtok) / 1e6
+
+    @staticmethod
+    def _most_tokens(payload: dict[str, Any]) -> int:
+        """Upper estimate: one token per UTF-8 byte, plus room for the tool schema."""
+        return len((SYSTEM + json.dumps(payload, ensure_ascii=False)).encode()) + 2000
+
     def next_step(self, payload: dict[str, Any], tracer: Tracer, usage: Usage) -> Step:
         for position, provider in enumerate(self.providers):
             breaker = self.breakers[provider.name]
             for attempt in range(self.attempts):
                 if not breaker.allows():
                     break
-                if provider.paid and self.store.spent_today() >= self.settings.daily_budget_usd:
-                    break
+                reservation = None
+                if provider.paid:
+                    held = self._cost(self._most_tokens(payload), MAX_OUTPUT)
+                    # If the call fails, the hold stays: a timed-out call may still be billed.
+                    reservation = self.store.reserve(held, self.settings.daily_budget_usd)
+                    if reservation is None:
+                        break
                 try:
                     with tracer.span("chat", **{"gen_ai.request.model": provider.name,
                                                 "attempt": attempt + 1}) as attributes:
                         raw, tokens_in, tokens_out = provider.complete(payload)
                         cost = 0.0
                         if provider.paid:
-                            cost = (tokens_in * self.settings.input_usd_per_mtok
-                                    + tokens_out * self.settings.output_usd_per_mtok) / 1e6
-                            self.store.add_spend(cost)
+                            cost = self._cost(tokens_in, tokens_out)
+                            self.store.settle(reservation, cost)
                         usage.tokens_in += tokens_in
                         usage.tokens_out += tokens_out
                         usage.cost_usd += cost

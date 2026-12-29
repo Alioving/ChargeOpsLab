@@ -157,13 +157,18 @@ class GatewayTests(Base):
         self.assertEqual(len(model.calls), 1)
 
     def test_budget_stops_paid_calls(self):
-        prices = dict(input_usd_per_mtok=1e6, output_usd_per_mtok=1e6, daily_budget_usd=10)
-        model = Scripted(self.OK, self.OK, name="paid", paid=True)
+        prices = dict(input_usd_per_mtok=1, output_usd_per_mtok=1, daily_budget_usd=0.0045)
+        model = Scripted(self.OK, self.OK, name="paid", paid=True, usage=(1000, 500))
         gateway = self.make(model, **prices)
-        self.assertEqual(self.step(gateway)[1].cost_usd, 15)
+        self.assertEqual(self.step(gateway)[1].cost_usd, 0.0015)
         with self.assertRaises(Unavailable):
             self.step(gateway)
         self.assertEqual(len(model.calls), 1)
+
+    def test_parallel_calls_cannot_overspend(self):
+        with ThreadPoolExecutor(8) as pool:
+            held = list(pool.map(lambda _: self.store.reserve(1.0, limit=5), range(20)))
+        self.assertEqual(sum(h is not None for h in held), 5)
 
     def test_paid_model_needs_prices(self):
         with self.assertRaises(ValueError):

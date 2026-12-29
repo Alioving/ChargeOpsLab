@@ -18,6 +18,7 @@ class Settings:
     daily_budget_usd: float = 1.0
     max_steps: int = 6
     timeout_s: float = 45.0
+    database_url: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -34,4 +35,6 @@ class Settings:
             input_usd_per_mtok=float(get("COST_INPUT_USD_PER_MTOK", "0")),
             output_usd_per_mtok=float(get("COST_OUTPUT_USD_PER_MTOK", "0")),
             daily_budget_usd=float(get("DAILY_BUDGET_USD", "1")),
+            timeout_s=float(get("AI_TIMEOUT_S", "45")),
+            database_url=get("DATABASE_URL", ""),
         )

@@ -8,6 +8,7 @@ import httpx
 from .schemas import Step
 
 PROMPT_VERSION = "assist-v1"
+MAX_OUTPUT = 500
 SYSTEM = """You help EV charging support staff investigate one question. You only propose the next step.
 Return one JSON object that matches the schema. Rules:
 1. kind=tool: choose one name from allowed_tools. get_timeline, get_billing and propose_action need an
@@ -97,7 +98,7 @@ class Ollama:
             reply = httpx.post(f"{self.url}/api/generate", timeout=self.timeout, trust_env=False, json={
                 "model": self.model, "stream": False, "system": SYSTEM,
                 "prompt": json.dumps(payload, ensure_ascii=False), "format": Step.model_json_schema(),
-                "options": {"temperature": 0, "num_predict": 500}})
+                "options": {"temperature": 0, "num_predict": MAX_OUTPUT}})
         except httpx.TransportError as exc:
             raise TransientError(type(exc).__name__) from exc
         if reply.status_code == 429 or reply.status_code >= 500:
@@ -131,7 +132,7 @@ class Bedrock:
                 modelId=self.model, system=[{"text": SYSTEM}],
                 messages=[{"role": "user", "content": [
                     {"text": json.dumps(payload, ensure_ascii=False)}]}],
-                inferenceConfig={"maxTokens": 500},
+                inferenceConfig={"maxTokens": MAX_OUTPUT},
                 toolConfig={"tools": [{"toolSpec": {
                     "name": "next_step", "description": "Propose the next step",
                     "inputSchema": {"json": Step.model_json_schema()}}}],

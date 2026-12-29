@@ -10,7 +10,7 @@ from .retrieval import Retriever
 from .schemas import Result, Step
 from .security import Principal
 from .settings import Settings
-from .store import Store
+from .store import Store, open_store
 from .telemetry import Tracer
 from .tools import ToolBox, ToolError
 
@@ -136,7 +136,13 @@ class Assistant:
 def build(settings: Settings | None = None) -> Assistant:
     from .gateway import build as build_gateway
     from .retrieval import hashing_embedder, ollama_embedder
-    settings, store = settings or Settings.from_env(), Store()
+    settings = settings or Settings.from_env()
+    store = open_store(settings.database_url)
     embed = (ollama_embedder(settings.ollama_url, settings.embed_model) if settings.embed_model
              else hashing_embedder)
-    return Assistant(build_gateway(settings, store), Retriever(embed=embed), store, settings)
+    if settings.database_url:
+        from .retrieval import PgRetriever
+        retriever: Retriever = PgRetriever(store.pool, settings.embed_model or "hashing", embed=embed)
+    else:
+        retriever = Retriever(embed=embed)
+    return Assistant(build_gateway(settings, store), retriever, store, settings)
