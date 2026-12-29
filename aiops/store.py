@@ -30,6 +30,31 @@ CREATE TABLE IF NOT EXISTS proposals(
 SPEND_LOCK, SCHEMA_LOCK = 710001, 710002  # any fixed numbers, shared by all servers
 
 
+LAYOUT = 2  # raise this and extend upgrade() whenever a SQLite table changes
+
+
+def upgrade(db: sqlite3.Connection) -> None:
+    """Bring a database file from an older version up to date, keeping its records."""
+    if db.execute("PRAGMA user_version").fetchone()[0] >= LAYOUT:
+        return
+    db.execute("BEGIN IMMEDIATE")  # only one process upgrades; the others wait, then look again
+    with db:
+        if db.execute("PRAGMA user_version").fetchone()[0] >= LAYOUT:
+            return
+
+        def columns(table: str) -> set[str]:
+            return {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+
+        if "user" in columns("audits"):
+            db.execute("ALTER TABLE audits RENAME COLUMN user TO actor")
+        if columns("spend") == {"day", "usd"}:
+            db.execute("ALTER TABLE spend RENAME TO spend_old")
+            db.execute("CREATE TABLE spend(id INTEGER PRIMARY KEY, day TEXT, usd REAL)")
+            db.execute("INSERT INTO spend(day,usd) SELECT day,usd FROM spend_old")
+            db.execute("DROP TABLE spend_old")
+        db.execute(f"PRAGMA user_version={LAYOUT}")
+
+
 def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -44,6 +69,7 @@ class Store:
         db = sqlite3.connect(engine.DATA / "aiops.db", timeout=15)
         db.row_factory = sqlite3.Row
         try:
+            upgrade(db)
             db.executescript(SCHEMA.format(float="REAL", serial="INTEGER PRIMARY KEY"))
             if exclusive:
                 db.execute("BEGIN IMMEDIATE")

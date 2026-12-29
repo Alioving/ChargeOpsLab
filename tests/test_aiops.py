@@ -1,5 +1,6 @@
 """Tests for the governed assistant. No network and no real model."""
 import json
+import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -19,7 +20,7 @@ from aiops.retrieval import Retriever
 from aiops.schemas import parse_step, step_schema
 from aiops.security import authenticate
 from aiops.settings import Settings
-from aiops.store import Store
+from aiops.store import Store, now
 from aiops.telemetry import Tracer
 from aiops.judge import Judge
 
@@ -376,6 +377,26 @@ class ApiTests(Base):
         self.call("POST", "/v2/assist", "demo-ops-a", json={"question": "Did A101 start?"})
         self.assertIn('requests_total{status="answered"} 1', self.call("GET", "/v2/metrics", "demo-lead").text)
         self.assertEqual(self.call("GET", "/v2/metrics", "demo-ops-a").status_code, 403)
+
+
+class UpgradeTests(Base):
+    def test_database_from_the_first_version_keeps_its_records(self):
+        engine.DATA.mkdir(exist_ok=True)
+        old = sqlite3.connect(engine.DATA / "aiops.db")
+        old.executescript("""
+            CREATE TABLE audits(trace_id TEXT PRIMARY KEY, at TEXT, user TEXT, role TEXT, question TEXT,
+              status TEXT, reason TEXT, answer TEXT, citations TEXT, provider TEXT, degraded INTEGER,
+              tokens_in INTEGER, tokens_out INTEGER, cost_usd REAL, ms REAL, versions TEXT);
+            CREATE TABLE spend(day TEXT, usd REAL);
+            INSERT INTO audits(trace_id, user, question) VALUES ('old', 'ben', 'kept?');""")
+        old.execute("INSERT INTO spend VALUES (?, 4)", (now()[:10],))
+        old.commit()
+        old.close()
+        with ThreadPoolExecutor(4) as pool:  # several requests may arrive at once
+            traces = list(pool.map(lambda _: self.store.trace("old", OPS_B), range(8)))
+        self.assertEqual({t["question"] for t in traces}, {"kept?"})
+        self.assertIsNone(self.store.reserve(2, limit=5))  # the old US$4 still counts
+        self.assertIsNotNone(self.store.reserve(1, limit=5))
 
 
 class EvalTests(Base):
